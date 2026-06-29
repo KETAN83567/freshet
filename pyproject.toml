@@ -1,0 +1,31 @@
+[project]
+name = "freshet"
+version = "0.1.0"
+description = "RAG data infrastructure: incremental, freshness-tracked, lineage-traced, continuously evaluated retrieval indexes."
+readme = "README.md"
+authors = [
+    { name = "Ketan", email = "itzketan7617@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb>=1.5.4",
+    "fastembed>=0.8.0",
+    "httpx>=0.28.1",
+    "lancedb>=0.33.0",
+    "numpy>=2.5.0",
+    "python-dotenv>=1.2.2",
+    "pytz>=2026.2",
+]
+
+[project.scripts]
+freshet = "freshet.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.25,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.15.20",
+]

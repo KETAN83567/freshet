@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local data / model / index artifacts (zero-budget, local-first — these stay off git)
+data/
+models/
+*.duckdb
+*.duckdb.wal
+.cache/
+storage/        # local vector-store / object-store dirs
+*.sqlite
+
+# Notebooks scratch
+.ipynb_checkpoints/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
