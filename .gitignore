@@ -21,6 +21,12 @@ storage/        # local vector-store / object-store dirs
 # Notebooks scratch
 .ipynb_checkpoints/
 
+# Dagster local home / temp storage
+.tmp_dagster_home*/
+dagster_home/
+tmp*/
+
+
 # IDE / OS
 .vscode/
 .idea/

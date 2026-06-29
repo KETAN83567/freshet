@@ -102,6 +102,19 @@ def cmd_sweep(args, cfg: Config) -> None:
     cp.close()
 
 
+def cmd_dashboard(args, cfg: Config) -> None:
+    import subprocess
+    import sys
+
+    try:
+        import streamlit  # noqa: F401
+    except ImportError:
+        print("streamlit is not installed. Install the dashboard extra:\n  uv sync --extra dashboard")
+        return
+    app = Path(__file__).resolve().parent / "dashboard" / "app.py"
+    subprocess.run([sys.executable, "-m", "streamlit", "run", str(app)], check=False)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="freshet", description="RAG data infrastructure CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -135,6 +148,9 @@ def main() -> None:
     pw.add_argument("--limit-docs", type=int, default=150)
     pw.add_argument("--limit-queries", type=int, default=60)
     pw.set_defaults(func=cmd_sweep)
+
+    pd_ = sub.add_parser("dashboard", help="launch the Streamlit dashboard (needs the dashboard extra)")
+    pd_.set_defaults(func=cmd_dashboard)
 
     args = p.parse_args()
     args.func(args, Config.from_env())

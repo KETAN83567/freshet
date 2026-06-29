@@ -20,9 +20,22 @@ dependencies = [
 [project.scripts]
 freshet = "freshet.cli:main"
 
+[project.optional-dependencies]
+dashboard = [
+    "streamlit>=1.58.0",
+]
+orchestration = [
+    "dagster>=1.13.11",
+    "dagster-webserver>=1.13.11",
+]
+
 [build-system]
 requires = ["uv_build>=0.11.25,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.dagster]
+module_name = "freshet.orchestration"
+code_location_name = "freshet"
 
 [dependency-groups]
 dev = [
