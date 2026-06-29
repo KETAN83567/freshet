@@ -102,6 +102,17 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS faithfulness_runs (
+    run_id        TEXT PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL,
+    model         TEXT NOT NULL,
+    n_queries     INTEGER NOT NULL,
+    mean_score    DOUBLE NOT NULL,
+    grounded_rate DOUBLE NOT NULL,
+    answer_rate   DOUBLE NOT NULL,
+    notes         TEXT
+);
+
 CREATE SEQUENCE IF NOT EXISTS sweep_runs_seq;
 CREATE TABLE IF NOT EXISTS sweep_runs (
     id          BIGINT PRIMARY KEY DEFAULT nextval('sweep_runs_seq'),
@@ -307,6 +318,23 @@ class ControlPlane:
                    (ts, model, chunk_size, overlap, k, recall_at_k, mrr, n_queries, n_vectors, build_ms)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             [utcnow(), model, chunk_size, overlap, k, recall_at_k, mrr, n_queries, n_vectors, build_ms],
+        )
+
+    def record_faithfulness_run(
+        self,
+        run_id: str,
+        model: str,
+        n_queries: int,
+        mean_score: float,
+        grounded_rate: float,
+        answer_rate: float,
+        notes: str | None = None,
+    ) -> None:
+        self.con.execute(
+            """INSERT INTO faithfulness_runs
+                   (run_id, created_at, model, n_queries, mean_score, grounded_rate, answer_rate, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [run_id, utcnow(), model, n_queries, mean_score, grounded_rate, answer_rate, notes],
         )
 
     # --- freshness --------------------------------------------------------

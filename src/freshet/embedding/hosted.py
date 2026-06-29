@@ -1,12 +1,11 @@
 """Hosted embedding provider (Cohere v2 /embed) — the real network boundary.
 
-This is where the engineering lives: API-key auth, request timeouts, batching
-under rate limits, and an explicit exponential-backoff-with-jitter retry loop for
-429s and 5xx. The retry loop is hand-written (not hidden behind a decorator) so we
-can record exactly how many retries a call cost and the final HTTP status — that
-data lands in the control plane's embed_metrics table.
+API-key auth, batching under rate limits, and exponential-backoff-with-jitter
+retries on 429/5xx (the shared retry loop lives in `freshet._http`). The number of
+retries a call cost and its final HTTP status are recorded to the control plane's
+embed_metrics table.
 
-Failure policy:
+Failure policy (in `_http.post_json_with_retries`):
   - 429 / 5xx / timeout / transport error -> retryable, backoff and retry
   - other 4xx (401 bad key, 400 bad request) -> non-retryable, raise immediately
   - retries exhausted -> EmbeddingUnavailable (caller decides: fall back, or fail)
@@ -14,22 +13,13 @@ Failure policy:
 
 from __future__ import annotations
 
-import random
 import time
 from typing import Callable, Sequence
 
 import httpx
 
+from .._http import HostedHTTPError, post_json_with_retries
 from .base import EmbedResult, EmbeddingUnavailable
-
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-
-
-class _Retryable(Exception):
-    def __init__(self, http_status: int | None, detail: str):
-        self.http_status = http_status
-        self.detail = detail
-        super().__init__(detail)
 
 
 class CohereEmbedder:
@@ -74,44 +64,18 @@ class CohereEmbedder:
             return emb
         raise EmbeddingUnavailable(f"unexpected response shape: keys={list(payload)}")
 
-    def _post_once(self, texts: list[str], input_type: str) -> tuple[list[list[float]], int]:
-        body = {
-            "model": self.model,
-            "texts": texts,
-            "input_type": input_type,
-            "embedding_types": ["float"],
-        }
-        try:
-            resp = self._client.post(self.base_url, json=body, headers=self._headers())
-        except (httpx.TimeoutException, httpx.TransportError) as e:
-            raise _Retryable(None, f"transport: {type(e).__name__}") from e
-
-        if resp.status_code == 200:
-            return self._parse(resp.json()), 200
-        if resp.status_code in _RETRYABLE_STATUS:
-            raise _Retryable(resp.status_code, f"http {resp.status_code}")
-        # Non-retryable client error (e.g. 401 invalid key, 400 bad request).
-        raise EmbeddingUnavailable(f"non-retryable http {resp.status_code}: {resp.text[:200]}")
-
-    def _backoff(self, attempt: int) -> float:
-        delay = min(self.base_backoff_s * (2 ** attempt), self.max_backoff_s)
-        return delay + random.uniform(0, delay * 0.5)  # full-ish jitter
-
     def _embed_batch(self, texts: list[str], input_type: str) -> tuple[list[list[float]], int, int]:
         """Returns (vectors, retries, final_http_status)."""
-        last_status: int | None = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                vectors, status = self._post_once(texts, input_type)
-                return vectors, attempt, status
-            except _Retryable as r:
-                last_status = r.http_status
-                if attempt >= self.max_retries:
-                    raise EmbeddingUnavailable(
-                        f"exhausted {self.max_retries} retries (last: {r.detail})"
-                    ) from r
-                self._sleep(self._backoff(attempt))
-        raise EmbeddingUnavailable(f"exhausted retries (last status {last_status})")  # pragma: no cover
+        body = {"model": self.model, "texts": texts, "input_type": input_type, "embedding_types": ["float"]}
+        try:
+            resp, retries = post_json_with_retries(
+                self._client, self.base_url, headers=self._headers(), json=body,
+                max_retries=self.max_retries, base_backoff=self.base_backoff_s,
+                max_backoff=self.max_backoff_s, sleep=self._sleep,
+            )
+        except HostedHTTPError as e:
+            raise EmbeddingUnavailable(str(e)) from e
+        return self._parse(resp.json()), retries, resp.status_code
 
     def _embed(self, texts: Sequence[str], input_type: str) -> EmbedResult:
         texts = list(texts)

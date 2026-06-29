@@ -44,6 +44,17 @@ class EmbeddingConfig:
 
 
 @dataclass(frozen=True)
+class GenerationConfig:
+    # Generation reuses the same Cohere key as embeddings. Unlike embeddings there
+    # is no local fallback (no local LLM), so generation needs a key.
+    cohere_api_key: str | None = field(default_factory=lambda: os.getenv("COHERE_API_KEY"))
+    chat_model: str = field(default_factory=lambda: _env("FRESHET_COHERE_CHAT_MODEL", "command-a-03-2025"))
+    chat_base_url: str = field(default_factory=lambda: _env("FRESHET_COHERE_CHAT_URL", "https://api.cohere.com/v2/chat"))
+    timeout_s: float = field(default_factory=lambda: float(_env("FRESHET_CHAT_TIMEOUT_S", "60")))
+    max_retries: int = field(default_factory=lambda: int(_env("FRESHET_CHAT_MAX_RETRIES", "4")))
+
+
+@dataclass(frozen=True)
 class ChunkConfig:
     size: int = field(default_factory=lambda: int(_env("FRESHET_CHUNK_SIZE", "512")))  # characters
     overlap: int = field(default_factory=lambda: int(_env("FRESHET_CHUNK_OVERLAP", "64")))
@@ -53,6 +64,7 @@ class ChunkConfig:
 class Config:
     data_dir: Path = field(default_factory=lambda: Path(_env("FRESHET_DATA_DIR", str(PROJECT_ROOT / "data"))))
     embedding: EmbeddingConfig = field(default_factory=EmbeddingConfig)
+    generation: GenerationConfig = field(default_factory=GenerationConfig)
     chunk: ChunkConfig = field(default_factory=ChunkConfig)
     # Freshness SLA: a doc is "stale" if it changed at source but the index hasn't
     # caught up within this many seconds.

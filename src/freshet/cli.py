@@ -19,6 +19,7 @@ from .embedding import select_embedder
 from .embedding.base import EmbeddingUnavailable
 from .embedding.local import LocalEmbedder
 from .eval import run_eval
+from .generation import GenerationUnavailable, make_generator, run_faithfulness
 from .index import VectorIndex
 from .ingest import SourceDoc
 from .pipeline import IngestPipeline
@@ -103,6 +104,42 @@ def cmd_sweep(args, cfg: Config) -> None:
     best = results[0]
     print(f"\nbest: model={best.model} chunk_size={best.chunk_size} overlap={best.overlap} k={best.k} "
           f"-> recall@{best.k}={best.recall_at_k:.3f} mrr={best.mrr:.3f}")
+    cp.close()
+
+
+def cmd_ask(args, cfg: Config) -> None:
+    cp, index, embedder = _stack(cfg)
+    hits = Retriever(cp, index, embedder).retrieve(args.text, k=args.k)
+    if not hits:
+        print("no results — is the index built? run `freshet ingest` first.")
+        cp.close()
+        return
+    contexts = [h.text for h in hits]
+    gen = make_generator(cfg.generation)
+    result = gen.generate(args.text, contexts)
+    grounded = gen.judge_groundedness(result.answer, contexts)
+    print(f"\nA: {result.answer}\n")
+    cited = []
+    for h in hits:
+        if h.doc_id not in cited:
+            cited.append(h.doc_id)
+    print(f"citations (docs): {', '.join(cited)}")
+    print(f"groundedness: score={grounded.score:.2f} grounded={grounded.grounded} "
+          f"| model={result.model} latency_ms={result.latency_ms:.0f}")
+    cp.close()
+
+
+def cmd_faithfulness(args, cfg: Config) -> None:
+    cp, index, embedder = _stack(cfg)
+    _, queries = load_squad(cfg.data_dir, args.limit_docs, args.limit_queries)
+    queries = queries[: args.limit]
+    gen = make_generator(cfg.generation)
+    print(f"scoring groundedness over {len(queries)} answers with {gen.model} "
+          f"(2 chat calls each) ...")
+    res = run_faithfulness(queries, k=args.k, retriever=Retriever(cp, index, embedder),
+                           generator=gen, cp=cp, notes=args.notes)
+    print(f"mean_groundedness={res.mean_score:.3f}  grounded_rate={res.grounded_rate:.3f}  "
+          f"answer_rate={res.answer_rate:.3f}  over {res.n_queries} queries")
     cp.close()
 
 
@@ -192,6 +229,19 @@ def main() -> None:
     pw.add_argument("--limit-queries", type=int, default=60)
     pw.set_defaults(func=cmd_sweep)
 
+    pa = sub.add_parser("ask", help="retrieve context and generate a grounded answer (+ groundedness)")
+    pa.add_argument("text")
+    pa.add_argument("-k", type=int, default=5)
+    pa.set_defaults(func=cmd_ask)
+
+    pf = sub.add_parser("faithfulness", help="LLM-judge groundedness of generated answers over the dataset")
+    pf.add_argument("-k", type=int, default=5)
+    pf.add_argument("--limit", type=int, default=8, help="number of queries to score (2 chat calls each)")
+    pf.add_argument("--limit-docs", type=int, default=150)
+    pf.add_argument("--limit-queries", type=int, default=60)
+    pf.add_argument("--notes", default=None)
+    pf.set_defaults(func=cmd_faithfulness)
+
     psc = sub.add_parser("simulate-change", help="demo incremental re-embed/purge on the live index")
     psc.add_argument("--op", choices=["edit", "delete", "add"], default="edit")
     psc.add_argument("--doc-id", default=None, help="target doc id (default: first active doc)")
@@ -208,4 +258,9 @@ def main() -> None:
         print("the hosted provider is likely rate-limited. Options: retry shortly (already-embedded "
               "docs are skipped on re-run), set FRESHET_EMBED_PROVIDER=local, or lower --limit-docs / "
               "FRESHET_EMBED_BATCH_SIZE.")
+        raise SystemExit(1) from None
+    except GenerationUnavailable as e:
+        print(f"\ngeneration unavailable: {e}")
+        print("generation needs a COHERE_API_KEY (no local LLM fallback). If rate-limited, retry shortly "
+              "or lower --limit.")
         raise SystemExit(1) from None

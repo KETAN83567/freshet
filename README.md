@@ -24,21 +24,24 @@ integration when a key is present.
 
 ```mermaid
 flowchart LR
-    SRC[Source corpus<br/>SQuAD / docs] --> ING[Ingest<br/>content-hash change detection]
-    ING -->|new / changed only| EMB{Embedding boundary}
-    EMB -->|hosted, preferred| COH[Cohere API<br/>retry/backoff · 429 handling]
-    EMB -->|preflight fallback| LOC[Local fastembed<br/>CPU · free]
-    EMB --> IDX[(LanceDB<br/>vector index)]
-    ING --> CP[(DuckDB control plane<br/>manifest · lineage · freshness<br/>eval · embed-metrics · sweeps)]
+    SRC["Source corpus<br/>SQuAD / docs"] --> ING["Ingest<br/>content-hash change detection"]
+    ING -->|"new / changed only"| EMB{"Embedding boundary"}
+    EMB -->|"hosted (preferred)"| COH["Cohere API<br/>retry/backoff, 429 handling"]
+    EMB -->|"preflight fallback"| LOC["Local fastembed<br/>CPU, free"]
+    EMB --> IDX[("LanceDB<br/>vector index")]
+    ING --> CP[("DuckDB control plane<br/>manifest, lineage, freshness<br/>eval, embed-metrics, sweeps")]
     EMB --> CP
-    Q[Query] --> RET[Retrieval]
+    Q["Query"] --> RET["Retrieval"]
     RET --> IDX
     RET --> CP
-    RET --> EVAL[Eval<br/>recall@k · MRR]
+    RET --> EVAL["Eval<br/>recall@k, MRR"]
+    RET --> GEN["Generate answer<br/>Cohere chat"]
+    GEN --> JUDGE["Faithfulness judge<br/>LLM-as-judge"]
     EVAL --> CP
-    SWEEP[Config sweep] --> CP
-    CP --> DASH[Streamlit dashboard]
-    CP --> DAG[Dagster schedule]
+    JUDGE --> CP
+    SWEEP["Config sweep"] --> CP
+    CP --> DASH["Streamlit dashboard"]
+    CP --> DAG["Dagster schedule"]
 ```
 
 - **DuckDB control plane** — the metadata source of truth: ingestion manifest, doc→chunk→vector lineage, freshness state, eval history, per-call embedding metrics, sweep results. (Reuses the engine behind PulseDB.)
@@ -56,6 +59,7 @@ flowchart LR
 | Real managed-service boundary | Cohere over HTTP with key auth, exponential backoff + jitter on 429/5xx, batch sizing, and run-level fallback to local (never mid-run — that would mix embedding spaces). |
 | Observability | Every embed call records provider, latency, retries, and fallback status to DuckDB. |
 | Eval as monitoring | recall@k / MRR over gold labels, recorded per run so quality is tracked over time. |
+| Grounded generation + faithfulness | Answers generated strictly from retrieved context (Cohere chat); an LLM-as-judge scores groundedness to catch hallucination. |
 | Systematic tuning | A config sweep grid-searches chunk size / model / k and ranks by recall@k. |
 | Orchestration | A Dagster asset graph (`corpus → retrieval_index → eval_metrics`) on a daily schedule. |
 
@@ -66,6 +70,7 @@ Demonstration scale (small SQuAD subsets), all reproducible via the CLI:
 - **Live hosted retrieval** — recall@5 **1.000**, MRR **0.878** over 15 SQuAD questions (25-doc index, Cohere `embed-english-v3.0`, ~360 ms/call).
 - **Config sweep** (local embeddings, 60 docs / 40 queries) — best config **chunk_size=256, overlap=32, k=5 → recall@5 0.975**. Finding: at k=5, chunk_size **256 > 512 > 128** — and 128-char chunks produce ~4× the vectors without improving recall.
 - **Orchestrated run** (Dagster, local, 150 docs) — recall@5 **0.95**, MRR **0.72** over 60 queries.
+- **Faithfulness** (Cohere `command-a-03-2025` as judge) — mean groundedness **1.00** over the sampled answers; generated answers are supported by retrieved context (e.g. *"Which team won Super Bowl 50?" → "The Denver Broncos won Super Bowl 50."*, groundedness 1.00).
 
 ## Quickstart
 
@@ -81,6 +86,8 @@ cp .env.example .env          # then paste COHERE_API_KEY=...
 uv run freshet ingest --limit-docs 50
 uv run freshet query "Which NFL team won Super Bowl 50?"
 uv run freshet eval                       # recall@k / MRR, recorded
+uv run freshet ask "Who won Super Bowl 50?"   # grounded answer + citations + groundedness
+uv run freshet faithfulness --limit 8     # LLM-judge groundedness over the dataset
 uv run freshet status                     # counts, freshness, metrics
 uv run freshet simulate-change --op edit  # demo: re-embeds only the changed doc
 
@@ -102,7 +109,7 @@ uv sync --extra orchestration && uv run dagster dev            # Dagster UI
 ## Testing
 
 ```bash
-uv run pytest        # 36 tests
+uv run pytest        # 44 tests
 uv run ruff check src tests
 ```
 
@@ -113,5 +120,5 @@ boundary retries 429s / gives up on 5xx / never retries a 401.
 
 ## Stack
 
-Python 3.12 · DuckDB · LanceDB · fastembed (local) · Cohere (hosted) · httpx · Dagster · Streamlit · uv · ruff · pytest. Docker-free, local-first, zero-budget.
+Python 3.12 · DuckDB · LanceDB · fastembed (local embeddings) · Cohere (hosted embeddings + `command-a-03-2025` chat) · httpx · Dagster · Streamlit · uv · ruff · pytest. Docker-free, local-first, zero-budget.
 
