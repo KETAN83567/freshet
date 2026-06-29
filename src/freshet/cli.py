@@ -16,9 +16,11 @@ from .config import Config
 from .control_plane import ControlPlane
 from .corpus import load_squad
 from .embedding import select_embedder
+from .embedding.base import EmbeddingUnavailable
 from .embedding.local import LocalEmbedder
 from .eval import run_eval
 from .index import VectorIndex
+from .ingest import SourceDoc
 from .pipeline import IngestPipeline
 from .retrieval import Retriever
 from .sweep import SweepPoint, run_sweep
@@ -36,6 +38,8 @@ def cmd_ingest(args, cfg: Config) -> None:
     print(f"  new={r.new} changed={r.changed} unchanged={r.unchanged} deleted={r.deleted}")
     print(f"  docs_embedded={r.docs_embedded} vectors_added={r.vectors_added} vectors_deleted={r.vectors_deleted}")
     print(f"  index now holds {index.count()} vectors")
+    cp.set_meta("limit_docs", args.limit_docs)
+    cp.set_meta("limit_queries", args.limit_queries)
     cp.close()
 
 
@@ -102,6 +106,45 @@ def cmd_sweep(args, cfg: Config) -> None:
     cp.close()
 
 
+def cmd_simulate_change(args, cfg: Config) -> None:
+    """Demo incremental behavior: edit/add/delete one doc and re-ingest the live index."""
+    cp, index, embedder = _stack(cfg)
+    limit_docs = int(cp.get_meta("limit_docs", "150"))
+    limit_queries = int(cp.get_meta("limit_queries", "60"))
+    docs, _ = load_squad(cfg.data_dir, limit_docs, limit_queries)
+    by_id = {d.doc_id: d for d in docs}
+
+    target = args.doc_id or next(iter(cp.active_hashes()), None)
+    if args.op in ("edit", "delete") and (target is None or target not in by_id):
+        print(f"no active doc to {args.op} (target={target}); run `freshet ingest` first.")
+        cp.close()
+        return
+
+    if args.op != "add":
+        b = cp.get_document(target)
+        print(f"before: doc {target} revision={b['revision']} vectors={len(cp.vector_ids_for_doc(target))}")
+
+    if args.op == "edit":
+        d = by_id[target]
+        by_id[target] = SourceDoc(d.doc_id, d.text + "\n\n[SIMULATED EDIT]", d.source_uri)
+        corpus = list(by_id.values())
+    elif args.op == "delete":
+        del by_id[target]
+        corpus = list(by_id.values())
+    else:  # add
+        target = "simulated-doc"
+        corpus = docs + [SourceDoc(target, "A freshly added document about incremental indexing and freshness.", "sim")]
+
+    r = IngestPipeline(cfg, cp, index, embedder).run(corpus)
+    print(f"run: new={r.new} changed={r.changed} unchanged={r.unchanged} deleted={r.deleted} "
+          f"| docs_embedded={r.docs_embedded} vectors_added={r.vectors_added} vectors_deleted={r.vectors_deleted}")
+    after = cp.get_document(target)
+    print(f"after:  doc {target} revision={after['revision']} status={after['status']} "
+          f"vectors={len(cp.vector_ids_for_doc(target))}")
+    print("note: an --edit/--delete leaves the index drifted from source; re-run `freshet ingest` to reset.")
+    cp.close()
+
+
 def cmd_dashboard(args, cfg: Config) -> None:
     import subprocess
     import sys
@@ -149,8 +192,20 @@ def main() -> None:
     pw.add_argument("--limit-queries", type=int, default=60)
     pw.set_defaults(func=cmd_sweep)
 
+    psc = sub.add_parser("simulate-change", help="demo incremental re-embed/purge on the live index")
+    psc.add_argument("--op", choices=["edit", "delete", "add"], default="edit")
+    psc.add_argument("--doc-id", default=None, help="target doc id (default: first active doc)")
+    psc.set_defaults(func=cmd_simulate_change)
+
     pd_ = sub.add_parser("dashboard", help="launch the Streamlit dashboard (needs the dashboard extra)")
     pd_.set_defaults(func=cmd_dashboard)
 
     args = p.parse_args()
-    args.func(args, Config.from_env())
+    try:
+        args.func(args, Config.from_env())
+    except EmbeddingUnavailable as e:
+        print(f"\nembedding provider unavailable: {e}")
+        print("the hosted provider is likely rate-limited. Options: retry shortly (already-embedded "
+              "docs are skipped on re-run), set FRESHET_EMBED_PROVIDER=local, or lower --limit-docs / "
+              "FRESHET_EMBED_BATCH_SIZE.")
+        raise SystemExit(1) from None

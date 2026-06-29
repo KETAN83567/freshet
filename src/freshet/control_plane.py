@@ -97,6 +97,11 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     notes       TEXT
 );
 
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
 CREATE SEQUENCE IF NOT EXISTS sweep_runs_seq;
 CREATE TABLE IF NOT EXISTS sweep_runs (
     id          BIGINT PRIMARY KEY DEFAULT nextval('sweep_runs_seq'),
@@ -322,6 +327,16 @@ class ControlPlane:
             [sla_seconds],
         ).fetchall()
         return [StaleDoc(doc_id=r[0], source_modified_at=r[1], last_indexed_at=r[2], lag_seconds=float(r[3])) for r in rows]
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.con.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, str(value)],
+        )
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        row = self.con.execute("SELECT value FROM meta WHERE key = ?", [key]).fetchone()
+        return row[0] if row else default
 
     def counts(self) -> dict[str, int]:
         """Quick health snapshot."""

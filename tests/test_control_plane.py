@@ -68,6 +68,16 @@ def test_stale_documents_respects_sla(tmp_path):
         assert next(s for s in stale if s.doc_id == "old").lag_seconds > 3600
 
 
+def test_meta_set_get_upsert(tmp_path):
+    with make_cp(tmp_path) as cp:
+        assert cp.get_meta("limit_docs") is None
+        assert cp.get_meta("limit_docs", "150") == "150"
+        cp.set_meta("limit_docs", 25)  # non-str coerced
+        assert cp.get_meta("limit_docs") == "25"
+        cp.set_meta("limit_docs", 40)  # upsert
+        assert cp.get_meta("limit_docs") == "40"
+
+
 def test_metrics_and_eval_run_persist(tmp_path):
     with make_cp(tmp_path) as cp:
         cp.record_embed_metric("cohere", "embed-english-v3.0", "document", 64, 123.4, "ok", http_status=200)
